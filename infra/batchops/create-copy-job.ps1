@@ -1,5 +1,6 @@
 # Create the S3 Batch Operations job that copies restored objects in place to another storage class.
-# Reads bucket names and the role from config.json in the repository root.
+# Reads bucket names and the role from config.json in the repository root; the ops bucket
+# defaults to pta-ops-<account id> (ops-bucket.ps1).
 # Objects must already be restored (Restore: ongoing-request="false"). Metadata, including
 # Content-Type, is copied unchanged unless -ContentType is given (for example for PDFs that were
 # saved under .html names). The old version stays as a non-current version.
@@ -13,8 +14,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Config = Get-Content (Join-Path $PSScriptRoot '..\..\config.json') -Raw | ConvertFrom-Json
-$Account = aws sts get-caller-identity --query Account --output text
-$OpsBucket = $Config.ops_bucket
+. (Join-Path $PSScriptRoot 'ops-bucket.ps1')
+$Account = Get-AwsAccount
+$OpsBucket = Get-OpsBucket -Config $Config -Account $Account
 $ETag = (aws s3api head-object --bucket $OpsBucket --key $ManifestKey --query ETag --output text).Trim('"')
 
 $copy = @{ TargetResource = "arn:aws:s3:::$($Config.bucket)"; StorageClass = $StorageClass; MetadataDirective = 'COPY' }

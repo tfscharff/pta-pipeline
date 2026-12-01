@@ -3,6 +3,7 @@ import html
 import importlib.util
 import json
 import re
+import subprocess
 import unicodedata
 from pathlib import Path
 
@@ -10,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULTS = {
     'bucket': '',                     # S3 bucket that holds the content
-    'ops_bucket': '',                 # private bucket for Batch Operations manifests and reports
+    'ops_bucket': '',                 # private bucket for manifests and reports; '' means pta-ops-<account id>, see ops_bucket()
     'batch_role': 'pta-batchops',     # IAM role assumed by S3 Batch Operations
     'base_url': '',                   # https://<distribution>.cloudfront.net (no trailing slash)
     'listing': 'listing.txt',         # tab-separated Key, StorageClass, Size
@@ -66,6 +67,24 @@ def need(cfg, key):
     if not cfg.get(key):
         raise SystemExit(f'"{key}" is not set. Copy config.example.json to config.json and fill it in.')
     return cfg[key]
+
+
+def account_id():
+    """The 12-digit AWS account ID of the caller's credentials (aws sts get-caller-identity)."""
+    r = subprocess.run(['aws', 'sts', 'get-caller-identity', '--query', 'Account', '--output', 'text'],
+                       capture_output=True, text=True)
+    acct = r.stdout.strip()
+    if r.returncode != 0 or not re.fullmatch(r'\d{12}', acct):
+        raise SystemExit(f'could not read the AWS account ID with "aws sts get-caller-identity": '
+                         f'{r.stderr.strip() or acct or "no output"}')
+    return acct
+
+
+def ops_bucket(cfg):
+    """The ops bucket: "ops_bucket" from the config if set, otherwise pta-ops-<account id>.
+    Bucket names are global, so a plain "pta-ops" could belong to only one account.
+    infra/batchops/ops-bucket.ps1 resolves the same name for the PowerShell scripts."""
+    return (cfg.get('ops_bucket') or '').strip() or f'pta-ops-{account_id()}'
 
 
 def load_profile(cfg):

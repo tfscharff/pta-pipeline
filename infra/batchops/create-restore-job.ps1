@@ -1,5 +1,6 @@
 # Create the S3 Batch Operations job that restores archived objects (Bulk tier).
-# Reads bucket names and the role from config.json in the repository root.
+# Reads bucket names and the role from config.json in the repository root; the ops bucket
+# defaults to pta-ops-<account id> (ops-bucket.ps1).
 # The job is created in "Suspended" state awaiting confirmation; start it with:
 #   aws s3control update-job-status --account-id <acct> --job-id <id> --requested-job-status Ready
 param(
@@ -9,8 +10,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Config = Get-Content (Join-Path $PSScriptRoot '..\..\config.json') -Raw | ConvertFrom-Json
-$Account = aws sts get-caller-identity --query Account --output text
-$OpsBucket = $Config.ops_bucket
+. (Join-Path $PSScriptRoot 'ops-bucket.ps1')
+$Account = Get-AwsAccount
+$OpsBucket = Get-OpsBucket -Config $Config -Account $Account
 $ETag = (aws s3api head-object --bucket $OpsBucket --key $ManifestKey --query ETag --output text).Trim('"')
 
 $operation = @{ S3InitiateRestoreObject = @{ ExpirationInDays = $Days; GlacierJobTier = 'BULK' } } | ConvertTo-Json -Compress -Depth 5

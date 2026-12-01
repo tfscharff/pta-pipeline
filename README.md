@@ -19,7 +19,7 @@ private S3 bucket  ->  CloudFront (Origin Access Control)  ->  AWS WAF allow lis
 
 - AWS CLI with credentials for the account that owns the bucket
 - Python 3.9 or later (`pip install pypdf` only if you use `--pdf`)
-- PowerShell 7 for the two Batch Operations scripts
+- PowerShell 7 for the Batch Operations scripts
 - The content in S3, laid out as `journal/v<volume>/<issue>/<article id>.pdf` and `.html` (see [Parsing profiles](#parsing-profiles) for other layouts)
 - A Collection Manager export of the knowledge base collection (UTF-8, tab-delimited)
 - Your campus network ranges and the outbound address of your EZproxy server
@@ -31,7 +31,7 @@ Copy `config.example.json` to `config.json` and fill it in. `config.json` is git
 | Key | Meaning |
 |---|---|
 | `bucket` | S3 bucket that holds the content |
-| `ops_bucket` | Private bucket for Batch Operations manifests and reports |
+| `ops_bucket` | Optional. Private bucket for Batch Operations manifests and reports. Leave it blank to use `pta-ops-<account id>`, which `infra/batchops/create-ops-bucket.ps1` creates for you; set it only to use a bucket of your own instead. The account ID is part of the default because bucket names are global, so a plain `pta-ops` could belong to only one AWS account. |
 | `batch_role` | IAM role that S3 Batch Operations assumes (`infra/batchops/`) |
 | `base_url` | The CloudFront address, `https://<distribution>.cloudfront.net` |
 | `listing` | Path of the bucket listing file |
@@ -55,14 +55,16 @@ The listing is the input to everything else. For a large bucket it runs to hundr
 
 ### 2. Restore archived objects
 
-Skip this if nothing is in `GLACIER` or `DEEP_ARCHIVE`. Otherwise build a manifest, upload it to the ops bucket and create the restore job. The job waits in Suspended until you confirm it.
+Skip this if nothing is in `GLACIER` or `DEEP_ARCHIVE`. Otherwise create the ops bucket, build a manifest, upload it to the ops bucket and create the restore job. The job waits in Suspended until you confirm it.
 
 ```
-python scripts/make_manifest.py --out manifests/restore_all.csv --storage-class DEEP_ARCHIVE
-aws s3 cp manifests/restore_all.csv s3://<ops bucket>/manifests/restore_all.csv
+./infra/batchops/create-ops-bucket.ps1
+python scripts/make_manifest.py --out manifests/restore_all.csv --storage-class DEEP_ARCHIVE --upload
 ./infra/batchops/create-restore-job.ps1
 python scripts/check_restore.py --sample 200
 ```
+
+`create-ops-bucket.ps1` creates `pta-ops-<account id>` (or the `ops_bucket` you set) in the content bucket's region, private, with all four Block Public Access settings on, and prints its name. It leaves an existing bucket of your account alone, so it is safe to run again, and stops with an error if the name belongs to another account. Add `-DryRun` to see what it would do. Use the printed name for `OPS_BUCKET` in `infra/batchops/policy.json`, the policy of the role that Batch Operations assumes. `--upload` copies the manifest to `manifests/<file name>` in the ops bucket.
 
 ### 3. Copy to an instant-retrieval class
 
@@ -207,7 +209,7 @@ python tests/smoke_test.py
 python tests/unit_test.py
 ```
 
-The smoke test builds pages and a KBART from made-up articles with the default profile. The unit tests (`unittest`) cover the edge cases: config loading, the default profile on unusual pages, listing parsing, page building, coverage runs, the KBART files' format and entry choice, Batch Operations manifests, the restore check and the search relay. Both use only the standard library and made-up data, and neither calls AWS or the network.
+The smoke test builds pages and a KBART from made-up articles with the default profile. The unit tests (`unittest`) cover the edge cases: config loading, the default profile on unusual pages, listing parsing, page building, coverage runs, the KBART files' format and entry choice, Batch Operations manifests, the ops bucket name and set-up, the restore check and the search relay. Both use only the standard library and made-up data, and neither calls AWS or the network.
 
 ## License
 

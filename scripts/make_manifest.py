@@ -5,14 +5,18 @@ Manifest format: bucket,url-encoded-key  (no header, as Batch Operations require
 
 Examples:
   python scripts/make_manifest.py --out manifests/restore_all.csv --storage-class DEEP_ARCHIVE
-  python scripts/make_manifest.py --out manifests/pdf.csv --ext pdf
+  python scripts/make_manifest.py --out manifests/pdf.csv --ext pdf --upload
+
+--upload copies the manifest to manifests/<file name> in the ops bucket (see common.ops_bucket),
+which is where infra/batchops/create-*-job.ps1 look for it.
 """
 import argparse
 import os
+import subprocess
 import sys
 from urllib.parse import quote
 
-from common import load_config, need
+from common import load_config, need, ops_bucket
 
 
 def main() -> int:
@@ -25,6 +29,8 @@ def main() -> int:
     ap.add_argument("--ext", action="append", help="only include keys with this extension (repeatable)")
     ap.add_argument("--exclude-ext", action="append", help="exclude keys with this extension (repeatable)")
     ap.add_argument("--prefix", help="only include keys starting with this prefix")
+    ap.add_argument("--upload", action="store_true",
+                    help="copy the manifest to manifests/<file name> in the ops bucket")
     args = ap.parse_args()
     cfg = load_config(args.config)
     args.listing = args.listing or cfg["listing"]
@@ -55,6 +61,14 @@ def main() -> int:
             n += 1
             total += int(size)
     print(f"{n} objects, {total / 1e9:.2f} GB -> {args.out}")
+    if args.upload:
+        dest = f"s3://{ops_bucket(cfg)}/manifests/{os.path.basename(args.out)}"
+        r = subprocess.run(["aws", "s3", "cp", args.out, dest, "--only-show-errors"])
+        if r.returncode != 0:
+            print(f"upload to {dest} failed; create the ops bucket first with infra/batchops/create-ops-bucket.ps1",
+                  file=sys.stderr)
+            return 1
+        print(f"uploaded -> {dest}")
     return 0
 
 

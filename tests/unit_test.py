@@ -2,14 +2,17 @@
 
   python tests/unit_test.py
 
-Nothing here touches AWS or the network: the AWS CLI calls in check_restore.py and the Discovery API call in
+Nothing here touches AWS or the network: the AWS CLI calls in check_restore.py, common.ops_bucket() and
+infra/batchops/ops-bucket.ps1 (run with pwsh when it is installed) and the Discovery API call in
 search/relay.py are replaced by fakes. Files are written only to temporary folders the tests remove.
 """
 import contextlib
 import csv
 import io
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -445,6 +448,127 @@ class Manifest(unittest.TestCase):
     def test_extension_and_prefix_filters(self):
         self.assertEqual(self.make('--ext', '.PDF')[0], ['b,j/v1/1/a%20b.pdf', 'b,j/v1/1/x%2Cy.PDF', 'b,k/v1/1/z.pdf'])
         self.assertEqual(self.make('--exclude-ext', 'pdf', '--prefix', 'j/')[0], ['b,j/v1/1/%C3%A9.html', 'b,j/v1.2/noext'])
+
+
+def fake_run(calls, stdout='123456789012\n', returncode=0, stderr=''):
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+    return run
+
+
+class OpsBucket(unittest.TestCase):
+    """scripts/common.py ops_bucket() and infra/batchops/ops-bucket.ps1, with the AWS CLI replaced by fakes."""
+
+    def test_unset_uses_account_id(self):
+        for value in (None, '', '  '):
+            calls = []
+            cfg = {} if value is None else {'ops_bucket': value}
+            with mock.patch.object(common.subprocess, 'run', fake_run(calls)):
+                self.assertEqual(common.ops_bucket(cfg), 'pta-ops-123456789012')
+            self.assertEqual(calls, [['aws', 'sts', 'get-caller-identity', '--query', 'Account', '--output', 'text']])
+
+    def test_set_value_is_used_unchanged_without_aws(self):
+        calls = []
+        with mock.patch.object(common.subprocess, 'run', fake_run(calls)):
+            self.assertEqual(common.ops_bucket({'ops_bucket': 'my-ops-bucket'}), 'my-ops-bucket')
+        self.assertEqual(calls, [])
+
+    def test_default_config_and_example_leave_it_unset(self):
+        self.assertEqual(common.DEFAULTS['ops_bucket'], '')
+        example = json.loads((ROOT / 'config.example.json').read_text(encoding='utf-8'))
+        self.assertEqual(example['ops_bucket'], '')
+
+    def test_unreadable_account_stops(self):
+        for kw in ({'returncode': 255, 'stdout': '', 'stderr': 'Unable to locate credentials'}, {'stdout': 'None\n'}):
+            with mock.patch.object(common.subprocess, 'run', fake_run([], **kw)):
+                with self.assertRaises(SystemExit) as e:
+                    common.ops_bucket({})
+            self.assertIn('get-caller-identity', str(e.exception))
+
+    def test_manifest_upload_goes_to_resolved_bucket(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            listing = Path(d) / 'listing.txt'
+            listing.write_text('j/a.pdf\tDEEP_ARCHIVE\t1\n', encoding='utf-8')
+            out = Path(d) / 'restore_all.csv'
+            argv = ['make_manifest.py', '--config', str(write_config(d, {'bucket': 'b'})), '--listing', str(listing),
+                    '--out', str(out), '--upload']
+            with mock.patch.object(sys, 'argv', argv), mock.patch.object(subprocess, 'run', fake_run(calls)), quiet() as (so, _):
+                self.assertEqual(make_manifest.main(), 0)
+        self.assertEqual(calls[-1][:4], ['aws', 's3', 'cp', str(out)])
+        self.assertEqual(calls[-1][4], 's3://pta-ops-123456789012/manifests/restore_all.csv')
+        self.assertIn('uploaded -> s3://pta-ops-123456789012/manifests/restore_all.csv', so.getvalue())
+
+    # PowerShell: a fake "aws" function shadows the CLI. Each case returns the helper's result and the aws calls.
+    PS_FAKE = r'''
+$global:calls = @()
+function aws {
+    $global:calls += ($args -join ' ')
+    $global:LASTEXITCODE = 0
+    switch ($args[1]) {
+        'get-caller-identity' { '123456789012' }
+        'head-bucket' { if ($env:FAKE_HEAD) { $global:LASTEXITCODE = 254; $env:FAKE_HEAD } }
+        'get-bucket-location' { $env:FAKE_REGION }
+        'get-public-access-block' { '{"BlockPublicAcls":true,"IgnorePublicAcls":true,"BlockPublicPolicy":true,"RestrictPublicBuckets":true}' }
+        'create-bucket' { if ($env:FAKE_CREATE) { $global:LASTEXITCODE = 254; $env:FAKE_CREATE } else { '{}' } }
+    }
+}
+. '{helper}'
+try { $r = {call} 3>$null 6>$null } catch { $r = 'ERROR: ' + $_.Exception.Message }
+@{ result = $r; calls = @($global:calls) } | ConvertTo-Json -Compress
+'''
+
+    def ps(self, call, head='', region='None', create=''):
+        pwsh = shutil.which('pwsh')
+        if not pwsh:
+            self.skipTest('PowerShell 7 (pwsh) not found')
+        helper = ROOT / 'infra' / 'batchops' / 'ops-bucket.ps1'
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / 'case.ps1'
+            script.write_text(self.PS_FAKE.replace('{helper}', str(helper)).replace('{call}', call), encoding='utf-8')
+            env = dict(os.environ, FAKE_HEAD=head, FAKE_REGION=region, FAKE_CREATE=create)
+            r = subprocess.run([pwsh, '-NoProfile', '-NonInteractive', '-File', str(script)],
+                               capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+        return out['result'], out['calls']
+
+    def test_ps_name_resolution(self):
+        self.assertEqual(self.ps("Get-OpsBucket -Config ([pscustomobject]@{ ops_bucket = '' })")[0], 'pta-ops-123456789012')
+        self.assertEqual(self.ps('Get-OpsBucket -Config ([pscustomobject]@{ bucket = "b" })')[0], 'pta-ops-123456789012')
+        result, calls = self.ps("Get-OpsBucket -Config ([pscustomobject]@{ ops_bucket = 'my-ops-bucket' })")
+        self.assertEqual((result, calls), ('my-ops-bucket', []))
+
+    def test_ps_existing_bucket_is_left_alone(self):
+        result, calls = self.ps("Initialize-OpsBucket -Config ([pscustomobject]@{ bucket = 'b' })")
+        self.assertEqual(result, 'pta-ops-123456789012')
+        self.assertIn('s3api head-bucket --bucket pta-ops-123456789012 --expected-bucket-owner 123456789012', calls)
+        self.assertFalse([c for c in calls if 'create-bucket' in c or 'put-public-access-block' in c])
+
+    def test_ps_missing_bucket_is_created_private_in_content_region(self):
+        missing = 'An error occurred (404) when calling the HeadBucket operation: Not Found'
+        result, calls = self.ps("Initialize-OpsBucket -Config ([pscustomobject]@{ bucket = 'b' })", head=missing)
+        self.assertEqual(result, 'pta-ops-123456789012')
+        self.assertIn('s3api create-bucket --bucket pta-ops-123456789012 --region us-east-1 --object-ownership BucketOwnerEnforced', calls)
+        self.assertTrue(any(c.startswith('s3api put-public-access-block --bucket pta-ops-123456789012') and
+                            'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true' in c
+                            for c in calls))
+        _, calls = self.ps("Initialize-OpsBucket -Config ([pscustomobject]@{ bucket = 'b' })", head=missing, region='eu-west-2')
+        self.assertTrue(any('create-bucket' in c and '--region eu-west-2' in c and 'LocationConstraint=eu-west-2' in c for c in calls))
+        result, calls = self.ps("Initialize-OpsBucket -Config ([pscustomobject]@{ bucket = 'b' }) -DryRun", head=missing)
+        self.assertEqual(result, 'pta-ops-123456789012')
+        self.assertFalse([c for c in calls if 'create-bucket' in c or 'put-public-access-block' in c])
+
+    def test_ps_name_owned_elsewhere_stops_clearly(self):
+        result, calls = self.ps("Initialize-OpsBucket -Config ([pscustomobject]@{ bucket = 'b' })",
+                                head='An error occurred (403) when calling the HeadBucket operation: Forbidden')
+        self.assertTrue(result.startswith('ERROR: Cannot use ops bucket pta-ops-123456789012: it belongs to another AWS account'))
+        self.assertFalse([c for c in calls if 'create-bucket' in c])
+        result, _ = self.ps("Initialize-OpsBucket -Config ([pscustomobject]@{ bucket = 'b' })",
+                            head='An error occurred (404) when calling the HeadBucket operation: Not Found',
+                            create='An error occurred (BucketAlreadyExists) when calling the CreateBucket operation')
+        self.assertTrue(result.startswith('ERROR: The bucket name pta-ops-123456789012 is already taken by another AWS account'))
 
 
 class Restore(unittest.TestCase):
