@@ -31,7 +31,7 @@ Copy `config.example.json` to `config.json` and fill it in. `config.json` is git
 | Key | Meaning |
 |---|---|
 | `bucket` | S3 bucket that holds the content |
-| `ops_bucket` | Optional. Private bucket for Batch Operations manifests and reports. Leave it blank to use `pta-ops-<account id>`, which `infra/batchops/create-ops-bucket.ps1` creates for you; set it only to use a bucket of your own instead. The account ID is part of the default because bucket names are global, so a plain `pta-ops` could belong to only one AWS account. |
+| `ops_bucket` | Private bucket for Batch Operations manifests and reports. Choose your own name: bucket names are unique across all of AWS, so include something of your own, such as your library's name. `infra/batchops/create-ops-bucket.ps1` creates it. If left blank, `pta-ops-<account id>` is used. |
 | `batch_role` | IAM role that S3 Batch Operations assumes (`infra/batchops/`) |
 | `base_url` | The CloudFront address, `https://<distribution>.cloudfront.net` |
 | `listing` | Path of the bucket listing file |
@@ -64,7 +64,7 @@ python scripts/make_manifest.py --out manifests/restore_all.csv --storage-class 
 python scripts/check_restore.py --sample 200
 ```
 
-`create-ops-bucket.ps1` creates `pta-ops-<account id>` (or the `ops_bucket` you set) in the content bucket's region, private, with all four Block Public Access settings on, and prints its name. It leaves an existing bucket of your account alone, so it is safe to run again, and stops with an error if the name belongs to another account. Add `-DryRun` to see what it would do. Use the printed name for `OPS_BUCKET` in `infra/batchops/policy.json`, the policy of the role that Batch Operations assumes. `--upload` copies the manifest to `manifests/<file name>` in the ops bucket.
+`create-ops-bucket.ps1` creates the bucket named by `ops_bucket` (or `pta-ops-<account id>` when `ops_bucket` is blank) in the content bucket's region, private, with all four Block Public Access settings on, and prints its name. It leaves an existing bucket of your account alone, so it is safe to run again, and stops with an error if the name belongs to another account. Add `-DryRun` to see what it would do. Use the printed name for `OPS_BUCKET` in `infra/batchops/policy.json`, the policy of the role that Batch Operations assumes. `--upload` copies the manifest to `manifests/<file name>` in the ops bucket.
 
 ### 3. Copy to an instant-retrieval class
 

@@ -1,6 +1,6 @@
 {
   "bucket": "my-journal-archive",
-  "ops_bucket": "",
+  "ops_bucket": "my-library-pta-ops",
   "batch_role": "pta-batchops",
   "base_url": "https://dxxxxxxxxxxxxx.cloudfront.net",
   "listing": "listing.txt",

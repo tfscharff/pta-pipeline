@@ -474,10 +474,13 @@ class OpsBucket(unittest.TestCase):
             self.assertEqual(common.ops_bucket({'ops_bucket': 'my-ops-bucket'}), 'my-ops-bucket')
         self.assertEqual(calls, [])
 
-    def test_default_config_and_example_leave_it_unset(self):
+    def test_example_holds_a_generic_name_and_default_is_blank(self):
         self.assertEqual(common.DEFAULTS['ops_bucket'], '')
         example = json.loads((ROOT / 'config.example.json').read_text(encoding='utf-8'))
-        self.assertEqual(example['ops_bucket'], '')
+        name = example['ops_bucket']
+        self.assertIsInstance(name, str)
+        self.assertRegex(name, r'^[a-z0-9][a-z0-9-]*$')
+        self.assertNotRegex(name, r'\d{12}')
 
     def test_unreadable_account_stops(self):
         for kw in ({'returncode': 255, 'stdout': '', 'stderr': 'Unable to locate credentials'}, {'stdout': 'None\n'}):
